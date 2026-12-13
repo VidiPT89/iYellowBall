@@ -55,6 +55,9 @@ enum GameConfig {
     static let calmMs = 4000.0
     static let reformMs = 3000.0
     static let smashValues = [100, 200, 400, 800]
+    /// A turn pressed this far past a junction (sim units) still takes it:
+    /// the ball snaps back to the junction instead of missing the corner.
+    static let cornerGrace = cell * 0.45
 
     static func idx(_ col: Int, _ row: Int) -> Int { row * cols + col }
 

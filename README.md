@@ -22,6 +22,7 @@ iYellowBall is a native iPhone/iPad arcade game built with **Swift** and **Sprit
 - 🔊 Synthesised sound effects (custom `AVAudioEngine` synth, no audio files) and haptics
 - 🇵🇹 🇬🇧 In-game language toggle between European Portuguese and English
 - 🕹️ On-screen D-pad, swipe anywhere to steer, and hardware keyboard support (arrows/WASD, Space, P)
+- 🎮 Forgiving steering: a turn tapped early waits for the next opening, a turn pressed just past a corner still takes it, and the whole D-pad is one thumb zone, so a press between two arrows or a slide from one to another still counts
 - 🔒 No account, no tracking, no network
 
 ## 🛠️ Tech Stack
@@ -57,7 +58,7 @@ open iYellowBall.xcodeproj
 
 ### Checks
 
-A Debug build launched with `--smoke-test` runs 170 checks inside the real scene: 30 generated mazes (deterministic, symmetric, no dead ends, fully reachable, four orbs), freeze and smash rules, lives, transitions, daily seeds, layout on iPhone and iPad sizes, and an autopilot that clears level 1.
+A Debug build launched with `--smoke-test` runs 178 checks inside the real scene: 30 generated mazes (deterministic, symmetric, no dead ends, fully reachable, four orbs), steering forgiveness (early taps, late corners, turns pressed during the ready pause, the D-pad zone), freeze and smash rules, lives, transitions, daily seeds, layout on iPhone and iPad sizes, and an autopilot that clears level 1.
 
 ```bash
 xcrun simctl launch --console-pty booted dev.ividi.iyellowball --smoke-test

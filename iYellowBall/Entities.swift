@@ -14,9 +14,12 @@ final class Ball: GridEntity {
     var x: Double
     var y: Double
     var dir: Dir = .zero
+    /// The turn the player asked for. It waits until the maze allows it (a tap
+    /// just before a junction is never lost) and is dropped once it has been taken.
     var queuedDir: Dir = .zero
+    /// Set once the queued turn has been taken while its key is still held.
+    var queuedUsed = false
     var lastDir = Dir(x: -1, y: 0)
-    var turnBufferMs: Double = 0
     /// Accumulated roll angle, drives the spinning shine.
     var roll: Double = 0
 
@@ -34,7 +37,7 @@ final class Ball: GridEntity {
         y = Double(row) * GameConfig.cell
         dir = .zero
         queuedDir = .zero
-        turnBufferMs = 0
+        queuedUsed = false
     }
 }
 
@@ -82,9 +85,6 @@ final class Enemy: GridEntity {
         timer = 0
         self.releaseDelay = releaseDelay
     }
-
-    /// Dangerous to touch: anything visible and not frozen.
-    var isHarmful: Bool { state != .reforming && !frozen }
 }
 
 /// Slides an entity through the grid, re-picking a direction whenever it

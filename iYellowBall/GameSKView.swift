@@ -40,7 +40,7 @@ final class GameSKView: SKView {
         var handled = false
         for press in presses {
             if let key = Self.token(for: press) {
-                scene.handleKeyDown(key, isRepeat: false)
+                scene.handleKeyDown(key)
                 handled = true
             }
         }

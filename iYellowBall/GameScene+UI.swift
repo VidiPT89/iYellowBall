@@ -362,57 +362,118 @@ extension GameScene {
 
     // MARK: Controls (on-screen D-pad)
 
+    static let dpadButtonRadius: CGFloat = 30
+    static let dpadGap: CGFloat = 58
+    /// The whole pad is one touch zone read by angle, so a thumb that lands
+    /// between two arrows, or slides from one to another, still steers.
+    static let dpadReach: CGFloat = 104
+
     func buildControls() {
         let names = ["up": "\u{25B2}", "down": "\u{25BC}", "left": "\u{25C0}", "right": "\u{25B6}"]
         for (key, glyph) in names {
-            let btn = SKShapeNode(circleOfRadius: 26)
-            btn.fillColor = SKColor(white: 1, alpha: 0.08)
+            let btn = SKShapeNode(circleOfRadius: Self.dpadButtonRadius)
+            btn.fillColor = Self.dpadIdle
             btn.strokeColor = SKColor(hex: "#3a4a7a")
-            btn.name = "dpad-\(key)"
+            btn.lineWidth = 1.5
             let label = SKLabelNode(fontNamed: "Menlo-Bold")
             label.text = glyph
-            label.fontSize = 18
+            label.fontSize = 20
             label.fontColor = .white
             label.verticalAlignmentMode = .center
             btn.addChild(label)
             addChild(btn)
             dpadNodes[key] = btn
-            buttons.append(GameButton(node: btn, id: "dpad-\(key)"))
         }
     }
 
+    static let dpadIdle = SKColor(white: 1, alpha: 0.08)
+    static let dpadLit = SKColor(hex: "#ffd21f").withAlphaComponent(0.45)
+
     func layoutControls(size: CGSize) {
         if dpadNodes.isEmpty { buildControls() }
-        let cx = size.width / 2
-        let cy: CGFloat = 96 + bottomSafeInset
-        let gap: CGFloat = 52
-        dpadNodes["up"]?.position = CGPoint(x: cx, y: cy + gap)
-        dpadNodes["down"]?.position = CGPoint(x: cx, y: cy - gap)
-        dpadNodes["left"]?.position = CGPoint(x: cx - gap, y: cy)
-        dpadNodes["right"]?.position = CGPoint(x: cx + gap, y: cy)
+        dpadCenter = CGPoint(x: size.width / 2, y: 96 + bottomSafeInset)
+        let gap = Self.dpadGap
+        for (key, dir) in Self.dpadDirs {
+            dpadNodes[key]?.position = CGPoint(x: dpadCenter.x + CGFloat(dir.x) * gap, y: dpadCenter.y - CGFloat(dir.y) * gap)
+        }
+    }
+
+    static let dpadDirs: [String: Dir] = [
+        "up": Dir(x: 0, y: -1), "down": Dir(x: 0, y: 1), "left": Dir(x: -1, y: 0), "right": Dir(x: 1, y: 0),
+    ]
+
+    /// Direction for a touch on the pad. `bounded: false` keeps reading a
+    /// finger that started on the pad even after it drifts outside it.
+    func dpadDir(at p: CGPoint, bounded: Bool = true) -> Dir? {
+        let overlays = [splashOverlay, startOverlay, pauseOverlay, gameOverOverlay]
+        guard overlays.allSatisfy({ $0?.isHidden != false }) else { return nil }
+        let dx = p.x - dpadCenter.x, dy = p.y - dpadCenter.y
+        let dist = hypot(dx, dy)
+        guard dist >= 10, !bounded || dist <= Self.dpadReach else { return nil }
+        // Screen y is up; grid y is down.
+        return abs(dx) > abs(dy) ? Dir(x: dx > 0 ? 1 : -1, y: 0) : Dir(x: 0, y: dy > 0 ? -1 : 1)
+    }
+
+    func refreshDpadHighlight() {
+        let lit = Set(dpadTouches.values.map { "\($0.x),\($0.y)" })
+        for (key, dir) in Self.dpadDirs {
+            dpadNodes[key]?.fillColor = lit.contains("\(dir.x),\(dir.y)") ? Self.dpadLit : Self.dpadIdle
+        }
     }
 
     // MARK: Direction press tracking
 
     func pressDir(_ id: AnyHashable, _ dir: Dir) {
-        guard !over, !transitioning, splashOverlay?.isHidden != false else { return }
-        ball.turnBufferMs = 0
-        if !heldDirs.contains(where: { $0.id == id }) { heldDirs.append((id: id, dir: dir)) }
+        guard !over, splashOverlay?.isHidden != false else { return }
+        heldDirs.removeAll { $0.id == id }
+        heldDirs.append((id: id, dir: dir))
         ball.queuedDir = dir
-        if dir != .zero && dir == ball.dir.reversed {
+        ball.queuedUsed = false
+        // Between lives or levels the turn is remembered for when play resumes.
+        guard !transitioning else { return }
+        tryStart()
+        if dir == ball.dir.reversed {
             ball.dir = dir
             ball.lastDir = dir
+        } else {
+            cornerBack(dir)
         }
-        tryStart()
+    }
+
+    /// A turn pressed just after the ball rolled past an opening still takes
+    /// it: the ball steps back to that junction and the queued turn fires there.
+    func cornerBack(_ dir: Dir) {
+        guard !ball.dir.isZero, dir.x != 0 ? ball.dir.x == 0 : ball.dir.y == 0,
+              !maze.isWall(ball.col + dir.x, ball.row + dir.y) else { return }
+        let cell = GameConfig.cell
+        let width = Double(GameConfig.cols) * cell
+        var dx = ball.x - Double(ball.col) * cell
+        if dx > width / 2 { dx -= width } else if dx < -width / 2 { dx += width }
+        let past = abs(dx) + abs(ball.y - Double(ball.row) * cell)
+        guard past > 0.05, past <= GameConfig.cornerGrace else { return }
+        ball.x = Double(ball.col) * cell
+        ball.y = Double(ball.row) * cell
     }
 
     func releaseDir(_ id: AnyHashable) {
+        guard heldDirs.contains(where: { $0.id == id }) else { return }
         heldDirs.removeAll { $0.id == id }
         if let last = heldDirs.last {
             ball.queuedDir = last.dir
-        } else {
-            ball.turnBufferMs = 180
+            ball.queuedUsed = false
+        } else if ball.queuedUsed {
+            // Already taken while held: don't let it fire again at a later opening.
+            ball.queuedDir = .zero
+            ball.queuedUsed = false
         }
+        // A quick tap that hasn't been taken yet stays queued for the next opening.
+    }
+
+    func clearHeldInput() {
+        heldDirs.removeAll()
+        dpadTouches.removeAll()
+        swipeStarts.removeAll()
+        refreshDpadHighlight()
     }
 
     // MARK: Game flow helpers
@@ -428,11 +489,8 @@ extension GameScene {
     }
     func pauseGame() {
         guard running, !over else { return }
-        heldDirs.removeAll()
-        activeTouchIds.removeAll()
-        swipeStarts.removeAll()
+        clearHeldInput()
         ball.queuedDir = .zero
-        ball.turnBufferMs = 0
         gamePaused = true
         pauseOverlay?.isHidden = false
     }
@@ -466,10 +524,6 @@ extension GameScene {
         }
     }
 
-    static let dirKeys: [String: Dir] = [
-        "up": Dir(x: 0, y: -1), "down": Dir(x: 0, y: 1), "left": Dir(x: -1, y: 0), "right": Dir(x: 1, y: 0),
-    ]
-
     // MARK: Touch handling
 
     /// Hidden overlays keep their (often full-screen) hit-boxes in `buttons`
@@ -502,17 +556,17 @@ extension GameScene {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            guard let hit = button(at: touch.location(in: self)) else {
-                // Anywhere else during play: swipe to steer, like a held D-pad direction.
-                if running, !gamePaused, !over { swipeStarts[ObjectIdentifier(touch)] = touch.location(in: self) }
-                continue
-            }
-            if hit.id.hasPrefix("dpad-"), let dir = Self.dirKeys[String(hit.id.dropFirst(5))] {
-                let id = ObjectIdentifier(touch)
-                activeTouchIds[id] = id
+            let id = ObjectIdentifier(touch)
+            let p = touch.location(in: self)
+            if let dir = dpadDir(at: p) {
+                dpadTouches[id] = dir
                 pressDir(id, dir)
-            } else {
+                refreshDpadHighlight()
+            } else if let hit = button(at: p) {
                 handleButtonTap(hit.id)
+            } else if running, !gamePaused, !over {
+                // Anywhere else during play: swipe to steer, like a held D-pad direction.
+                swipeStarts[id] = p
             }
         }
     }
@@ -520,34 +574,28 @@ extension GameScene {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             let id = ObjectIdentifier(touch)
-            if let start = swipeStarts[id] {
-                let p = touch.location(in: self)
+            let p = touch.location(in: self)
+            if let current = dpadTouches[id] {
+                guard let dir = dpadDir(at: p, bounded: false), dir != current else { continue }
+                dpadTouches[id] = dir
+                pressDir(id, dir)
+                refreshDpadHighlight()
+            } else if let start = swipeStarts[id] {
                 let dx = p.x - start.x, dy = p.y - start.y
                 guard max(abs(dx), abs(dy)) >= 14 else { continue }
-                // Screen y is up; grid y is down.
                 let dir = abs(dx) > abs(dy) ? Dir(x: dx > 0 ? 1 : -1, y: 0) : Dir(x: 0, y: dy > 0 ? -1 : 1)
                 swipeStarts[id] = p
-                if heldDirs.first(where: { $0.id == AnyHashable(id) })?.dir == dir { continue }
-                heldDirs.removeAll { $0.id == AnyHashable(id) }
-                activeTouchIds[id] = id
-                pressDir(id, dir)
-                continue
+                if heldDirs.first(where: { $0.id == AnyHashable(id) })?.dir != dir { pressDir(id, dir) }
             }
-            guard activeTouchIds[id] != nil,
-                  let hit = button(at: touch.location(in: self)), hit.id.hasPrefix("dpad-"),
-                  let dir = Self.dirKeys[String(hit.id.dropFirst(5))],
-                  heldDirs.first(where: { $0.id == AnyHashable(id) })?.dir != dir else { continue }
-            heldDirs.removeAll { $0.id == AnyHashable(id) }
-            pressDir(id, dir)
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
-            swipeStarts.removeValue(forKey: ObjectIdentifier(touch))
-            if let id = activeTouchIds.removeValue(forKey: ObjectIdentifier(touch)) {
-                releaseDir(id)
-            }
+            let id = ObjectIdentifier(touch)
+            swipeStarts.removeValue(forKey: id)
+            if dpadTouches.removeValue(forKey: id) != nil { refreshDpadHighlight() }
+            releaseDir(id)
         }
     }
 
@@ -557,8 +605,8 @@ extension GameScene {
 
     // MARK: Keyboard handling (see GameSKView for the UIPress forwarding)
 
-    func handleKeyDown(_ key: String, isRepeat: Bool) {
-        guard !isRepeat, !heldDirs.contains(where: { $0.id == AnyHashable(key) }) else { return }
+    func handleKeyDown(_ key: String) {
+        guard !heldDirs.contains(where: { $0.id == AnyHashable(key) }) else { return }
         if splashOverlay?.isHidden == false {
             if key == " " || key == "Escape" { closeSplash() }
             return
@@ -567,7 +615,7 @@ extension GameScene {
             if key == " " || key == "Escape" { newGame(difficulty: difficulty, mode: mode) }
             return
         }
-        if let dir = Self.keyToDir(key), !isRepeat {
+        if let dir = Self.keyToDir(key) {
             pressDir(key, dir)
         } else if key == " " {
             tryStart()

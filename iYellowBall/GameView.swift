@@ -15,9 +15,6 @@ struct GameView: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: GameSKView, context: Context) {
-        if let scene = uiView.scene as? GameScene, scene.size != uiView.bounds.size {
-            scene.size = uiView.bounds.size
-        }
-    }
+    /// GameSKView.layoutSubviews keeps the scene sized to the view.
+    func updateUIView(_ uiView: GameSKView, context: Context) {}
 }

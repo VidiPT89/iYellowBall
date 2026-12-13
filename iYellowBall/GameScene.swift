@@ -101,8 +101,9 @@ final class GameScene: SKScene {
 
     // Input (see GameScene+UI.swift)
     var heldDirs: [(id: AnyHashable, dir: Dir)] = []
-    var activeTouchIds: [ObjectIdentifier: AnyHashable] = [:]
+    var dpadTouches: [ObjectIdentifier: Dir] = [:]
     var swipeStarts: [ObjectIdentifier: CGPoint] = [:]
+    var dpadCenter: CGPoint = .zero
 
     // MARK: Lifecycle
 
@@ -131,7 +132,6 @@ final class GameScene: SKScene {
         }
         #endif
         playSplash()
-        view.isMultipleTouchEnabled = true
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
@@ -368,10 +368,6 @@ final class GameScene: SKScene {
             self?.collectTile(c, r)
         })
         if transitioning { return }
-        if ball.turnBufferMs > 0 {
-            ball.turnBufferMs = max(0, ball.turnBufferMs - dt)
-            if ball.turnBufferMs == 0 { ball.queuedDir = .zero }
-        }
         if !ball.dir.isZero { ball.roll += dt * 0.012 }
 
         for e in enemies { updateEnemy(e, dt: dt) }

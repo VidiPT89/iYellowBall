@@ -4,24 +4,22 @@ extension GameScene {
 
     // MARK: Ball steering
 
-    func ballBlocked(_ col: Int, _ row: Int) -> Bool { maze.isWall(col, row) }
-
     func pickBallDir(_ e: Ball, _ col: Int, _ row: Int) -> Dir {
         #if DEBUG
         if autopilot { return autopilotDir(col, row) }
         #endif
         let q = ball.queuedDir
-        if !q.isZero, !ballBlocked(col + q.x, row + q.y) {
+        if !q.isZero, !maze.isWall(col + q.x, row + q.y) {
             ball.lastDir = q
-            if heldDirs.isEmpty { ball.queuedDir = .zero; ball.turnBufferMs = 0 }
+            if heldDirs.isEmpty { ball.queuedDir = .zero } else { ball.queuedUsed = true }
             return q
         }
-        if !e.dir.isZero, !ballBlocked(col + e.dir.x, row + e.dir.y) { return e.dir }
+        if !e.dir.isZero, !maze.isWall(col + e.dir.x, row + e.dir.y) { return e.dir }
         // Follow a plain bend on its own (only one way on); at a real junction
         // the player chooses, so the ball waits there.
         if !e.dir.isZero {
             let reverse = e.dir.reversed
-            let options = Dir.all.filter { $0 != reverse && !ballBlocked(col + $0.x, row + $0.y) }
+            let options = Dir.all.filter { $0 != reverse && !maze.isWall(col + $0.x, row + $0.y) }
             if options.count == 1 {
                 ball.lastDir = options[0]
                 return options[0]
@@ -31,8 +29,6 @@ extension GameScene {
     }
 
     // MARK: Enemy AI
-
-    func enemyBlocked(_ col: Int, _ row: Int) -> Bool { maze.isWall(col, row) }
 
     /// Where an enemy wants to go, or nil to wander at random.
     func enemyTarget(_ enemy: Enemy) -> GridPoint? {
@@ -70,7 +66,7 @@ extension GameScene {
     }
 
     func pickEnemyDir(_ enemy: Enemy, _ col: Int, _ row: Int) -> Dir {
-        var options = Dir.all.filter { !enemyBlocked(col + $0.x, row + $0.y) }
+        var options = Dir.all.filter { !maze.isWall(col + $0.x, row + $0.y) }
         if options.count > 1 { options.removeAll { $0 == enemy.dir.reversed } }
         guard !options.isEmpty else { return .zero }
         guard let target = enemyTarget(enemy) else { return options.randomElement()! }
@@ -222,10 +218,10 @@ extension GameScene {
     }
 
     func respawnPositions() {
+        // A turn pressed during the pause (or still held) steers as soon as play resumes.
+        let pending = heldDirs.last?.dir ?? ball.queuedDir
         ball.reset(to: maze.ballHome)
-        heldDirs.removeAll()
-        activeTouchIds.removeAll()
-        swipeStarts.removeAll()
+        ball.queuedDir = pending
         for (i, e) in enemies.enumerated() { e.reset(releaseDelay: cfg.releaseDelays[i]) }
         freezeTimer = 0
         calmTimer = GameConfig.calmMs
@@ -233,6 +229,7 @@ extension GameScene {
 
     func levelComplete() {
         transitioning = true
+        ball.queuedDir = .zero
         showToast(L.levelClear(level))
         SoundEngine.shared.playLevelClear()
         Haptics.success()
@@ -312,6 +309,7 @@ extension GameScene {
         invulnerableTimer = 0
         smashStreak = 0
         extraLifeAwarded = false
+        clearHeldInput()
 
         loadLevelMaze()
         ball = Ball(home: maze.ballHome)
@@ -427,6 +425,65 @@ extension GameScene {
         ball.dir = Dir(x: 1, y: 0)
         pressDir("test", Dir(x: -1, y: 0))
         check(ball.dir.x == -1, "Immediate reversal")
+
+        // Steering forgiveness: a tap is kept until the maze allows it.
+        newGame(difficulty: .normal)
+        running = true
+        hideStartOverlayNode()
+        ball.dir = Dir(x: 1, y: 0)
+        pressDir("tap", Dir(x: 0, y: -1))
+        releaseDir("tap")
+        for _ in 0..<20 { tick(dt: 16) }
+        check(heldDirs.isEmpty && (ball.queuedDir == Dir(x: 0, y: -1) || ball.lastDir == Dir(x: 0, y: -1)), "Tap is not forgotten after 180 ms")
+
+        // Late turn: just past an opening, the ball steps back and takes it.
+        newGame(difficulty: .normal)
+        running = true
+        hideStartOverlayNode()
+        var corner: (GridPoint, Dir, Dir)?
+        search: for r in 1..<(GameConfig.rows - 1) {
+            for c in 1..<(GameConfig.cols - 1) where !maze.isWall(c, r) {
+                for along in Dir.all where !maze.isWall(c + along.x, r + along.y) {
+                    for turn in Dir.all where turn.x != 0 ? along.x == 0 : along.y == 0 {
+                        if !maze.isWall(c + turn.x, r + turn.y) { corner = (GridPoint(col: c, row: r), along, turn); break search }
+                    }
+                }
+            }
+        }
+        if let (p, along, turn) = corner {
+            ball.col = p.col; ball.row = p.row
+            ball.x = Double(p.col) * GameConfig.cell + Double(along.x) * 6
+            ball.y = Double(p.row) * GameConfig.cell + Double(along.y) * 6
+            ball.dir = along
+            pressDir("late", turn)
+            releaseDir("late")
+            tick(dt: 16)
+            check(ball.dir == turn && ball.col == p.col && ball.row == p.row, "Late turn snaps back to the junction")
+        }
+
+        // Input during the ready pause after losing a life is kept.
+        newGame(difficulty: .normal)
+        running = true
+        hideStartOverlayNode()
+        calmTimer = 0
+        enemies[0].state = .roaming
+        enemies[0].x = ball.x; enemies[0].y = ball.y
+        checkEnemyCollisions()
+        for _ in 0..<Int(GameConfig.popAnimMs / 16) + 2 { tick(dt: 16) }
+        check(transitioning && !popping, "Ready pause after a lost life")
+        pressDir("ready", Dir(x: -1, y: 0))
+        releaseDir("ready")
+        check(ball.queuedDir == Dir(x: -1, y: 0), "Turn pressed during the ready pause is kept")
+
+        // D-pad: one zone read by angle, ignored under overlays.
+        newGame(difficulty: .normal)
+        hideStartOverlayNode()
+        let c = dpadCenter
+        check(dpadDir(at: CGPoint(x: c.x + 40, y: c.y + 30)) == Dir(x: 1, y: 0), "D-pad reads a thumb between arrows")
+        check(dpadDir(at: CGPoint(x: c.x, y: c.y + 80)) == Dir(x: 0, y: -1), "D-pad up")
+        check(dpadDir(at: CGPoint(x: c.x, y: c.y + 300)) == nil && dpadDir(at: CGPoint(x: c.x, y: c.y + 300), bounded: false) != nil, "D-pad zone is bounded for new touches only")
+        showStartOverlay()
+        check(dpadDir(at: CGPoint(x: c.x, y: c.y + 80)) == nil, "D-pad inactive under the menu")
 
         newGame(difficulty: .normal)
         running = true
